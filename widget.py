@@ -1022,9 +1022,12 @@ def _init_storage():
         storage.init(DB_PATH)
         # One-time import of the daily CSVs this app used to write. Marked in
         # meta so it only runs once, though the upserts make it safe anyway.
+        # Only mark it done if files were actually found — otherwise a folder
+        # that is briefly unreadable would skip the import permanently.
         if not storage.get_meta(DB_PATH, "csv_imported"):
             files, rows = storage.import_csv_dir(DB_PATH, LOG_DIR, MACHINE_NAME)
-            storage.set_meta(DB_PATH, "csv_imported", f"{files} files, {rows} rows")
+            if files:
+                storage.set_meta(DB_PATH, "csv_imported", f"{files} files, {rows} rows")
         # Compaction frees pages but doesn't shrink the file, so reclaim the
         # space only on the runs that actually collapsed something.
         if storage.compact(DB_PATH):

@@ -159,37 +159,42 @@ def machines(db_path):
 def compact(db_path, now=None):
     """Average anything older than FULL_RES_DAYS into 5-minute buckets.
 
-    Safe to run repeatedly: re-compacting already-bucketed rows produces the
-    same buckets. Returns rows removed.
+    Only the window between the last run and the current cutoff is touched.
+    Roughly a day's worth of rows crosses the 7-day line between launches, so
+    without that watermark every start would rewrite the entire history.
+
+    The cutoff is floored to a bucket boundary, which keeps buckets whole:
+    a bucket is never half-compacted on one run and half on the next.
+
+    Returns rows removed.
     """
     now    = now or datetime.now()
-    cutoff = int((now - timedelta(days=FULL_RES_DAYS)).timestamp())
+    raw    = int((now - timedelta(days=FULL_RES_DAYS)).timestamp())
+    cutoff = (raw // BUCKET_SECONDS) * BUCKET_SECONDS
     avgs   = ",".join(f"AVG({m})" for m in METRICS)
 
-    with _connect(db_path) as conn:
-        # Rows already sitting exactly on a bucket boundary have been through
-        # this before. If none are off-boundary there is nothing left to do,
-        # and skipping here stops every launch rewriting the whole history.
-        pending = conn.execute(
-            f"SELECT COUNT(*) FROM readings WHERE ts<? AND ts%{BUCKET_SECONDS}!=0",
-            (cutoff,),
-        ).fetchone()[0]
-        if not pending:
-            return 0
+    start = int(get_meta(db_path, "compacted_through", 0) or 0)
+    if cutoff <= start:
+        return 0
 
+    with _connect(db_path) as conn:
         before = conn.execute(
-            "SELECT COUNT(*) FROM readings WHERE ts<?", (cutoff,)
+            "SELECT COUNT(*) FROM readings WHERE ts>=? AND ts<?", (start, cutoff)
         ).fetchone()[0]
+        if not before:
+            set_meta(db_path, "compacted_through", cutoff)
+            return 0
 
         bucketed = conn.execute(
             f"SELECT machine,(ts/{BUCKET_SECONDS})*{BUCKET_SECONDS} AS b,{avgs} "
-            f"FROM readings WHERE ts<? GROUP BY machine,b",
-            (cutoff,),
+            f"FROM readings WHERE ts>=? AND ts<? GROUP BY machine,b",
+            (start, cutoff),
         ).fetchall()
 
-        conn.execute("DELETE FROM readings WHERE ts<?", (cutoff,))
+        conn.execute("DELETE FROM readings WHERE ts>=? AND ts<?", (start, cutoff))
         conn.executemany(_upsert_sql(), [list(r) for r in bucketed])
 
+    set_meta(db_path, "compacted_through", cutoff)
     return before - len(bucketed)
 
 
