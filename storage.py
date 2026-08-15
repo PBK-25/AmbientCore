@@ -23,6 +23,7 @@ METRICS = [
     "cpu_usage", "cpu_temp",
     "gpu_temp", "gpu_usage",
     "ram_usage", "disk_usage",
+    "uptime_s",
 ]
 
 # Keep every reading for a week, then average into 5-minute buckets. Without
@@ -30,14 +31,12 @@ METRICS = [
 FULL_RES_DAYS  = 7
 BUCKET_SECONDS = 300
 
+# Built from METRICS so the table and the metric list can never drift apart.
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS readings (
-    machine      TEXT    NOT NULL,
-    ts           INTEGER NOT NULL,          -- UTC epoch seconds
-    room_temp    REAL, room_hum  REAL, room_batt_mv REAL,
-    cpu_usage    REAL, cpu_temp  REAL,
-    gpu_temp     REAL, gpu_usage REAL,
-    ram_usage    REAL, disk_usage REAL,
+    machine TEXT    NOT NULL,
+    ts      INTEGER NOT NULL,               -- UTC epoch seconds
+    {columns},
     PRIMARY KEY (machine, ts)
 ) WITHOUT ROWID;
 
@@ -47,7 +46,7 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
-"""
+""".format(columns=",\n    ".join(f"{m} REAL" for m in METRICS))
 
 
 # ── Connection ─────────────────────────────────────────────────────────────────
@@ -64,6 +63,13 @@ def init(db_path):
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     with _connect(db_path) as conn:
         conn.executescript(_SCHEMA)
+        # Add any metric introduced since this database was created. Existing
+        # rows get NULL for it, which reads the same as a sensor that wasn't
+        # present — no rebuild or export/import needed.
+        have = {r[1] for r in conn.execute("PRAGMA table_info(readings)")}
+        for m in METRICS:
+            if m not in have:
+                conn.execute(f"ALTER TABLE readings ADD COLUMN {m} REAL")
 
 
 def get_meta(db_path, key, default=None):
@@ -146,6 +152,28 @@ def latest(db_path, machine):
     if not row:
         return None
     return datetime.fromtimestamp(row[0]), dict(zip(METRICS, row[1:]))
+
+
+def rows_since(db_path, machine, since_ts, limit=50000):
+    """Readings after `since_ts` as [[ts, {metric: value}], ...], oldest first.
+
+    Capped by `limit` so a long backlog is collected over several rounds
+    rather than in one oversized transfer. Blank metrics are left out of each
+    dict, which keeps a transfer small when most sensors are absent.
+    """
+    cols = ",".join(METRICS)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT ts,{cols} FROM readings WHERE machine=? AND ts>? "
+            f"ORDER BY ts LIMIT ?",
+            (machine, int(since_ts), int(limit)),
+        ).fetchall()
+
+    out = []
+    for row in rows:
+        vals = {m: v for m, v in zip(METRICS, row[1:]) if v is not None}
+        out.append([row[0], vals])
+    return out
 
 
 def machines(db_path):

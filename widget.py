@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 from bleak import BleakClient
 
 import storage
+import sync
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 TARGET_ADDRESS = "A4:C1:38:87:3F:10"
@@ -308,6 +309,37 @@ def run_stats():
                 sensors["fans"]       = {}
                 sensors["lhm_active"] = False
                 lhm_countdown = 10
+
+# ── Remote collection thread ───────────────────────────────────────────────────
+SYNC_INTERVAL = 60
+
+# Last outcome per machine, for the dashboard to show. Written only here.
+sync_status = {}
+_sync_lock  = threading.Lock()
+
+
+def run_sync():
+    """Collect from the other machines on a timer.
+
+    Each round asks every server for whatever it recorded since last time, so
+    a machine that was unreachable simply catches up on the next successful
+    round. Failures are kept per machine — one server being down must not
+    stop the others being collected.
+    """
+    while True:
+        try:
+            results = sync.collect_all(DB_PATH)
+            with _sync_lock:
+                for machine, (stored, err) in results.items():
+                    sync_status[machine] = {
+                        "at":     datetime.now(),
+                        "stored": stored,
+                        "error":  err,
+                    }
+        except Exception:
+            pass
+        time.sleep(SYNC_INTERVAL)
+
 
 # ── Alarm ──────────────────────────────────────────────────────────────────────
 def _tts(text):
@@ -1061,5 +1093,6 @@ if os.path.exists(ICON_PATH):
 threading.Thread(target=run_ble,   daemon=True).start()
 threading.Thread(target=run_stats, daemon=True).start()
 threading.Thread(target=run_tray,  daemon=True).start()
+threading.Thread(target=run_sync,  daemon=True).start()
 
 root.mainloop()
