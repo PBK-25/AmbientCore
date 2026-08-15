@@ -132,6 +132,7 @@ sensors = {
     "ram_temp":   None,
     "disk_usage": None,
     "disk_temp":  None,
+    "uptime_s":   None,
     "fans":       {},
     "lhm_active": False,
 }
@@ -184,6 +185,7 @@ def _log_reading():
         "gpu_usage":    sensors["gpu_usage"],
         "ram_usage":    sensors["ram_usage"],
         "disk_usage":   sensors["disk_usage"],
+        "uptime_s":     sensors["uptime_s"],
     }
     try:
         storage.record(DB_PATH, MACHINE_NAME, now.timestamp(), values)
@@ -300,6 +302,12 @@ def run_stats():
             sensors["disk_usage"] = psutil.disk_usage("C:\\").percent
         except Exception:
             sensors["disk_usage"] = None
+
+        # Uptime, so this PC's fleet bucket reads the same as the servers'.
+        try:
+            sensors["uptime_s"] = time.time() - psutil.boot_time()
+        except Exception:
+            sensors["uptime_s"] = None
 
         try:
             r = subprocess.run(
@@ -466,6 +474,10 @@ def run_tray():
             "Open Dashboard",
             lambda i, it: root.after(0, _show_dashboard),
             default=True,
+        ),
+        pystray.MenuItem(
+            "Fleet",
+            lambda i, it: root.after(0, lambda: _open_fleet(root)),
         ),
         pystray.MenuItem(
             "24h Graph",
@@ -688,6 +700,208 @@ class GraphWindow:
         self.w.destroy()
 
 
+# ── Fleet dashboard ────────────────────────────────────────────────────────────
+# How old the newest reading may be before a machine stops counting as live.
+LIVE_SECONDS  = 120
+STALE_SECONDS = 900
+
+_fleet_win = None   # single-instance guard
+
+
+def _fleet_machines():
+    """This PC first, then everything collected from. Derived from the sync
+    config so a machine added there appears here without further changes."""
+    return [MACHINE_NAME] + [r["machine"] for r in sync.REMOTES]
+
+
+def _fmt_age(seconds):
+    if seconds < 60:
+        return f"{int(seconds)}s ago"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
+
+
+def _fmt_uptime(seconds):
+    if seconds is None:
+        return "---"
+    days, rem = divmod(int(seconds), 86400)
+    hours, rem = divmod(rem, 3600)
+    if days:
+        return f"{days}d {hours}h"
+    return f"{hours}h {rem // 60}m"
+
+
+def _fmt_val(value, suffix, decimals=1):
+    if value is None:
+        return "---"
+    return f"{value:.{decimals}f}{suffix}"
+
+
+def _open_fleet(master):
+    """Open the fleet window, or raise the existing one."""
+    global _fleet_win
+    if _fleet_win is not None:
+        try:
+            if _fleet_win.w.winfo_exists():
+                _fleet_win.w.lift()
+                _fleet_win.w.focus_force()
+                return
+        except Exception:
+            pass
+    _fleet_win = FleetWindow(master)
+
+
+class FleetWindow:
+    """One bucket per machine, read from the database rather than from live
+    sensors, so this PC and the servers are shown through the same path."""
+
+    def __init__(self, master):
+        self.w = tk.Toplevel(master)
+        self.w.title("Fleet — All Machines")
+        self.w.geometry("1080x340")
+        self.w.minsize(720, 320)
+        self.w.configure(bg=BG)
+        if os.path.exists(ICON_PATH):
+            try:
+                self.w.iconbitmap(ICON_PATH)
+            except Exception:
+                pass
+        self.w.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self._after_id = None
+        self.buckets   = {}
+        self._build()
+        self._refresh()
+
+    def _build(self):
+        tk.Label(self.w, text="FLEET OVERVIEW", font=("Segoe UI", 11, "bold"),
+                 fg=BLUE, bg=BG).pack(pady=(12, 2))
+        tk.Frame(self.w, bg=BORDER, height=1).pack(fill="x", padx=12, pady=4)
+
+        grid = tk.Frame(self.w, bg=BG)
+        grid.pack(fill="both", expand=True, padx=12, pady=4)
+
+        accents = [BLUE, GREEN, ORANGE, YELLOW, RED]
+        for column, machine in enumerate(_fleet_machines()):
+            grid.columnconfigure(column, weight=1, uniform="bucket")
+            self.buckets[machine] = self._make_bucket(
+                grid, machine, accents[column % len(accents)], column
+            )
+
+        bar = tk.Frame(self.w, bg=BG)
+        bar.pack(fill="x", padx=12, pady=(0, 10))
+        self.status_lbl = tk.Label(bar, text="", font=("Segoe UI", 8),
+                                   fg=DIM, bg=BG)
+        self.status_lbl.pack(side="left")
+
+    def _make_bucket(self, parent, machine, accent, column):
+        card = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER,
+                        highlightthickness=1)
+        card.grid(row=0, column=column, sticky="nsew", padx=6)
+
+        tk.Frame(card, bg=accent, height=3).pack(fill="x")
+        tk.Label(card, text=machine, font=("Segoe UI", 10, "bold"),
+                 fg=accent, bg=PANEL, anchor="w").pack(
+                     fill="x", padx=10, pady=(8, 0))
+
+        state = tk.Label(card, text="", font=("Segoe UI", 8),
+                         fg=DIM, bg=PANEL, anchor="w")
+        state.pack(fill="x", padx=10, pady=(0, 6))
+
+        rows = {}
+        for key, label in (
+            ("cpu_usage",  "CPU"),
+            ("cpu_temp",   "CPU temp"),
+            ("ram_usage",  "Memory"),
+            ("disk_usage", "Disk"),
+            ("uptime_s",   "Uptime"),
+            ("room_temp",  "Room"),
+            ("gpu_temp",   "GPU temp"),
+        ):
+            row = tk.Frame(card, bg=PANEL)
+            row.pack(fill="x", padx=10, pady=1)
+            tk.Label(row, text=label, font=("Segoe UI", 9), fg=DIM,
+                     bg=PANEL, width=10, anchor="w").pack(side="left")
+            value = tk.Label(row, text="---", font=("Segoe UI", 9, "bold"),
+                             fg=WHITE, bg=PANEL, anchor="w")
+            value.pack(side="left")
+            rows[key] = value
+
+        return {"card": card, "state": state, "rows": rows}
+
+    def _refresh(self):
+        now = time.time()
+        for machine, bucket in self.buckets.items():
+            try:
+                latest = storage.latest(DB_PATH, machine)
+            except Exception:
+                latest = None
+
+            if latest is None:
+                bucket["state"].config(text="no readings yet", fg=DIM)
+                for lbl in bucket["rows"].values():
+                    lbl.config(text="---", fg=DIM)
+                continue
+
+            seen_at, values = latest
+            age = now - seen_at.timestamp()
+            if age <= LIVE_SECONDS:
+                bucket["state"].config(
+                    text=f"live · {seen_at.strftime('%H:%M:%S')}", fg=GREEN)
+            elif age <= STALE_SECONDS:
+                bucket["state"].config(text=f"last seen {_fmt_age(age)}", fg=YELLOW)
+            else:
+                # Say when it was last heard from rather than showing the old
+                # numbers as if they were current.
+                bucket["state"].config(text=f"offline · {_fmt_age(age)}", fg=RED)
+
+            stale = age > STALE_SECONDS
+            self._fill(bucket["rows"], values, stale)
+
+        self.status_lbl.config(
+            text=f"Updated {datetime.now().strftime('%H:%M:%S')} · "
+                 f"collecting every {SYNC_INTERVAL}s"
+        )
+        self._after_id = self.w.after(5000, self._refresh)
+
+    def _fill(self, rows, values, stale):
+        shown = {
+            "cpu_usage":  _fmt_val(values.get("cpu_usage"),  "%"),
+            "cpu_temp":   _fmt_val(values.get("cpu_temp"),   "°C"),
+            "ram_usage":  _fmt_val(values.get("ram_usage"),  "%"),
+            "disk_usage": _fmt_val(values.get("disk_usage"), "%"),
+            "uptime_s":   _fmt_uptime(values.get("uptime_s")),
+            "room_temp":  _fmt_val(values.get("room_temp"),  "°C"),
+            "gpu_temp":   _fmt_val(values.get("gpu_temp"),   "°C"),
+        }
+        colors = {
+            "cpu_usage":  _alarm_color(values.get("cpu_usage"), WHITE, "cpu_usage_warn"),
+            "cpu_temp":   WHITE,
+            "ram_usage":  _alarm_color(values.get("ram_usage"), WHITE, "ram_warn"),
+            "disk_usage": WHITE,
+            "uptime_s":   WHITE,
+            "room_temp":  _alarm_color(values.get("room_temp"), WHITE,
+                                       "room_warn", "room_critical"),
+            "gpu_temp":   _alarm_color(values.get("gpu_temp"), WHITE, "gpu_warn"),
+        }
+        for key, lbl in rows.items():
+            text = shown.get(key, "---")
+            # Dim everything on a machine that has gone quiet, so old numbers
+            # are never mistaken for current ones.
+            lbl.config(text=text, fg=DIM if (stale or text == "---")
+                       else colors.get(key, WHITE))
+
+    def _on_close(self):
+        global _fleet_win
+        if self._after_id:
+            self.w.after_cancel(self._after_id)
+        _fleet_win = None
+        self.w.destroy()
+
+
 # ── Dashboard ──────────────────────────────────────────────────────────────────
 class Dashboard:
     def __init__(self, master):
@@ -752,6 +966,13 @@ class Dashboard:
             activebackground=BORDER, activeforeground=WHITE,
             padx=8, pady=3, cursor="hand2",
             command=lambda: _open_graph(self.root),
+        ).pack(side="right", padx=(4, 0))
+        tk.Button(
+            bar, text="Fleet", font=("Segoe UI", 9),
+            bg=PANEL, fg=WHITE, relief="flat",
+            activebackground=BORDER, activeforeground=WHITE,
+            padx=8, pady=3, cursor="hand2",
+            command=lambda: _open_fleet(self.root),
         ).pack(side="right", padx=(4, 0))
         tk.Button(
             bar, text="⚙  Settings", font=("Segoe UI", 9),
