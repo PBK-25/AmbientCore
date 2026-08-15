@@ -143,6 +143,31 @@ tray_obj      = None
 _24h_buffer = []   # list of (datetime, float) for room_temp
 _24h_lock   = threading.Lock()
 
+_error_counts = {}
+_error_lock   = threading.Lock()
+
+
+def _note_error(where, every=20):
+    """Append the current exception to the error log, keeping one in `every`.
+
+    Called from paths that must not raise. Writing every occurrence of a
+    once-per-30s failure would be noise, so only the first and then each
+    `every`-th are kept, with the running count.
+    """
+    import traceback
+    with _error_lock:
+        n = _error_counts.get(where, 0) + 1
+        _error_counts[where] = n
+        if n != 1 and n % every:
+            return
+    try:
+        with open(os.path.join(DATA_DIR, "error.log"), "a") as f:
+            f.write(f"\n--- {datetime.now():%Y-%m-%d %H:%M:%S} {where} "
+                    f"(occurrence {n}) ---\n")
+            traceback.print_exc(file=f)
+    except Exception:
+        pass
+
 
 def _log_reading():
     # Log even when the BLE sensor is offline (dead battery, out of range).
@@ -163,7 +188,10 @@ def _log_reading():
     try:
         storage.record(DB_PATH, MACHINE_NAME, now.timestamp(), values)
     except Exception:
-        pass
+        # Never silently: a failing write leaves the app looking healthy while
+        # recording nothing, which is exactly the failure that is hardest to
+        # notice. Rate-limited so a persistent fault cannot fill the disk.
+        _note_error("record")
 
     cutoff = now - timedelta(hours=24)
     with _24h_lock:
@@ -337,7 +365,7 @@ def run_sync():
                         "error":  err,
                     }
         except Exception:
-            pass
+            _note_error("sync")
         time.sleep(SYNC_INTERVAL)
 
 
@@ -1065,7 +1093,8 @@ def _init_storage():
         if storage.compact(DB_PATH):
             storage.vacuum(DB_PATH)
     except Exception:
-        pass   # a storage problem must never stop the widget from starting
+        # Must not stop the widget starting, but must not vanish either.
+        _note_error("init_storage")
 
 
 _init_storage()
@@ -1077,7 +1106,29 @@ try:
 except Exception:
     pass
 
+ERROR_LOG = os.path.join(DATA_DIR, "error.log")
+
+
+def _log_exception(exc_type, exc_value, exc_tb):
+    """Record an unhandled exception from a Tk callback.
+
+    A windowed build has nowhere to print, so without this a failing callback
+    silently stops the timer that drives refresh and logging, and the app
+    looks alive while recording nothing.
+    """
+    import traceback
+    try:
+        with open(ERROR_LOG, "a") as f:
+            f.write(f"\n--- {datetime.now():%Y-%m-%d %H:%M:%S} ---\n")
+            traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
+    except Exception:
+        pass
+
+
+sys.excepthook = _log_exception
+
 root = tk.Tk()
+root.report_callback_exception = _log_exception
 if os.path.exists(ICON_PATH):
     root.iconbitmap(ICON_PATH)
 root.withdraw()
