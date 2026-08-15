@@ -201,10 +201,10 @@ def _log_reading():
             _24h_buffer.pop(0)
 
 
-def _load_room_history():
-    """Last 24h of room temperature for this machine, as (datetime, float)."""
+def _load_history(metric, machine):
+    """Last 24h of one metric for one machine, as (datetime, float)."""
     try:
-        return storage.history(DB_PATH, "room_temp", hours=24, machine=MACHINE_NAME)
+        return storage.history(DB_PATH, metric, hours=24, machine=machine)
     except Exception:
         return []
 
@@ -458,6 +458,21 @@ def _make_row(parent, label_text, default_color):
     return lbl
 
 # ── 24-hour graph window ───────────────────────────────────────────────────────
+# What the graph can plot. Each entry is (metric, label, unit, threshold keys).
+# Thresholds reuse the alarm settings where one applies to that metric.
+GRAPH_METRICS = [
+    ("cpu_temp",   "CPU temperature", "°C", ()),
+    ("cpu_usage",  "CPU usage",       "%",  ("cpu_usage_warn",)),
+    ("ram_usage",  "Memory used",     "%",  ("ram_warn",)),
+    ("disk_usage", "Disk used",       "%",  ()),
+    ("room_temp",  "Room temperature", "°C", ("room_warn", "room_critical")),
+    ("gpu_temp",   "GPU temperature", "°C", ("gpu_warn",)),
+]
+
+# Line colour per machine, matching the fleet bucket accents so a machine
+# looks the same in both windows.
+_MACHINE_COLORS = ["#4fc3f7", "#66bb6a", "#ffa726", "#ffd54f", "#ef5350"]
+
 _mpl      = None
 _graph_win = None   # single-instance guard
 
@@ -492,7 +507,7 @@ def _open_graph(master):
 class GraphWindow:
     def __init__(self, master):
         self.w = tk.Toplevel(master)
-        self.w.title("24h Temperature — Room Sensor")
+        self.w.title("24h History — All Machines")
         self.w.geometry("760x440")
         self.w.configure(bg=BG)
         self.w.resizable(True, True)
@@ -538,17 +553,35 @@ class GraphWindow:
             padx=8, pady=3, cursor="hand2",
             command=lambda: subprocess.Popen(["explorer", DATA_DIR]),
         ).pack(side="left")
+
+        tk.Label(bar, text="Show:", font=("Segoe UI", 9), fg=DIM,
+                 bg=BG).pack(side="left", padx=(12, 4))
+        labels = [m[1] for m in GRAPH_METRICS]
+        self.metric_var = tk.StringVar(value=labels[0])
+        picker = tk.OptionMenu(bar, self.metric_var, *labels,
+                               command=lambda _=None: self._redraw())
+        picker.config(font=("Segoe UI", 9), bg=PANEL, fg=WHITE, relief="flat",
+                      activebackground=BORDER, activeforeground=WHITE,
+                      highlightthickness=0, cursor="hand2", padx=6, pady=2)
+        picker["menu"].config(bg=PANEL, fg=WHITE, font=("Segoe UI", 9))
+        picker.pack(side="left")
+
         self.refresh_lbl = tk.Label(bar, text="", font=("Segoe UI", 8), fg=DIM, bg=BG)
         self.refresh_lbl.pack(side="right")
 
         self._schedule_refresh()
 
+    def _selected_metric(self):
+        label = self.metric_var.get()
+        for entry in GRAPH_METRICS:
+            if entry[1] == label:
+                return entry
+        return GRAPH_METRICS[0]
+
     def _redraw(self):
         _, mdates, _, _ = _ensure_mpl()
         is_dark = cfg.get("theme", "dark") == "dark"
         txt_col = "#d4d4d4" if is_dark else "#212121"
-        line_c  = "#4fc3f7" if is_dark else "#0288d1"
-        fill_c  = "#4fc3f7" if is_dark else "#0288d1"
         grid_c  = "#3c3c3c" if is_dark else "#bdbdbd"
         ax_bg   = "#252526" if is_dark else "#e8e8e8"
 
@@ -556,40 +589,56 @@ class GraphWindow:
         ax.clear()
         ax.set_facecolor(ax_bg)
 
-        # Merge stored history with in-memory buffer; deduplicate by minute
-        csv_data = _load_room_history()
-        with _24h_lock:
-            buf = list(_24h_buffer)
+        metric, label, unit, threshold_keys = self._selected_metric()
+        machines = _fleet_machines()
+        plotted  = 0
 
-        seen = {}
-        for ts, v in csv_data + buf:
-            seen[ts.replace(second=0, microsecond=0)] = (ts, v)
-        merged = sorted(seen.values())
+        for i, machine in enumerate(machines):
+            series = _load_history(metric, machine)
 
-        if len(merged) >= 2:
+            # The live buffer is half a minute ahead of the database, and only
+            # for this machine's room sensor.
+            if metric == "room_temp" and machine == MACHINE_NAME:
+                with _24h_lock:
+                    series = series + list(_24h_buffer)
+
+            if not series:
+                continue
+
+            seen = {}
+            for ts, v in series:
+                seen[ts.replace(second=0, microsecond=0)] = (ts, v)
+            merged = sorted(seen.values())
+
+            colour = _MACHINE_COLORS[i % len(_MACHINE_COLORS)]
             xs = [p[0] for p in merged]
             ys = [p[1] for p in merged]
-            ax.plot(xs, ys, color=line_c, linewidth=1.5, zorder=3)
-            ax.fill_between(xs, ys, alpha=0.15, color=fill_c, zorder=2)
-            ax.annotate(
-                f"{ys[-1]:.1f}°C",
-                xy=(xs[-1], ys[-1]),
-                xytext=(-44, 8), textcoords="offset points",
-                color=line_c, fontsize=9, fontweight="bold",
-            )
-        elif len(merged) == 1:
-            xs = [p[0] for p in merged]
-            ys = [p[1] for p in merged]
-            ax.scatter(xs, ys, color=line_c, zorder=3, s=20)
 
-        ax.axhline(
-            cfg["room_warn"], color="#ffd54f", linewidth=1, linestyle="--",
-            label=f"Warning {cfg['room_warn']:.0f}°C", zorder=4,
-        )
-        ax.axhline(
-            cfg["room_critical"], color="#ef5350", linewidth=1, linestyle="--",
-            label=f"Critical {cfg['room_critical']:.0f}°C", zorder=4,
-        )
+            if len(merged) >= 2:
+                ax.plot(xs, ys, color=colour, linewidth=1.5, zorder=3, label=machine)
+                # Only shade a single series; overlapping fills muddy the plot.
+                if len(machines) == 1:
+                    ax.fill_between(xs, ys, alpha=0.15, color=colour, zorder=2)
+                # Backed by the plot colour so the value stays readable where
+                # it lands on top of a busy line.
+                ax.annotate(
+                    f"{ys[-1]:.1f}{unit}",
+                    xy=(xs[-1], ys[-1]), xytext=(-46, 9),
+                    textcoords="offset points",
+                    color=colour, fontsize=9, fontweight="bold",
+                    bbox=dict(boxstyle="round,pad=0.25", fc=ax_bg,
+                              ec="none", alpha=0.85),
+                )
+            else:
+                ax.scatter(xs, ys, color=colour, zorder=3, s=20, label=machine)
+            plotted += 1
+
+        # Threshold lines, where the alarm settings define one for this metric.
+        for key, colour in zip(threshold_keys, ("#ffd54f", "#ef5350")):
+            if key in cfg:
+                ax.axhline(cfg[key], color=colour, linewidth=1, linestyle="--",
+                           label=f"{key.replace('_', ' ')} {cfg[key]:.0f}{unit}",
+                           zorder=4)
 
         now = datetime.now()
         ax.set_xlim(now - timedelta(hours=24), now)
@@ -598,13 +647,15 @@ class GraphWindow:
         ax.tick_params(colors=txt_col, labelsize=8)
         for spine in ax.spines.values():
             spine.set_color(grid_c)
-        ax.set_ylabel("Room Temperature (°C)", color=txt_col, fontsize=9)
+        ax.set_ylabel(f"{label} ({unit})", color=txt_col, fontsize=9)
         ax.grid(True, color=grid_c, linewidth=0.5, alpha=0.7, zorder=1)
-        ax.legend(fontsize=8, facecolor=ax_bg, edgecolor=grid_c, labelcolor=txt_col)
+        if plotted or threshold_keys:
+            ax.legend(fontsize=8, facecolor=ax_bg, edgecolor=grid_c,
+                      labelcolor=txt_col, loc="upper left")
 
-        if not merged:
+        if not plotted:
             ax.text(
-                0.5, 0.5, "No data yet — waiting for sensor readings",
+                0.5, 0.5, f"No {label.lower()} recorded in the last 24 hours",
                 transform=ax.transAxes, ha="center", va="center",
                 color=txt_col, fontsize=10,
             )
