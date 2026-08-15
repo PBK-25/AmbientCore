@@ -12,6 +12,10 @@ dist/
 config.json
 .setup_done
 
+# Sensor logs — personal data, never commit
+*.csv
+AmbientCore_*.csv
+
 # IDE / tool internals
 .claude/
 _tmp*.vbs

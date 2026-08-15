@@ -29,7 +29,14 @@ else:
 
 CONFIG_FILE = os.path.join(_DIR,    "config.json")
 ICON_PATH   = os.path.join(_BUNDLE, "icon.ico")
-LOG_DIR     = _DIR
+
+# Logs live outside the app folder so rebuilding the exe (which wipes dist\)
+# can never destroy recorded history.
+LOG_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local"),
+    "AmbientCore", "logs",
+)
+os.makedirs(LOG_DIR, exist_ok=True)
 
 DEFAULT_CFG = {
     "room_warn":      40.0,
@@ -140,8 +147,8 @@ def _fmt(v):
 
 
 def _log_reading():
-    if sensors["room_temp"] is None:
-        return
+    # Log even when the BLE sensor is offline (dead battery, out of range).
+    # Room columns are left blank; PC stats keep recording regardless.
     now      = datetime.now()
     log_path = os.path.join(LOG_DIR, f"AmbientCore_{now.strftime('%Y-%m-%d')}.csv")
     new_file = not os.path.exists(log_path)
@@ -169,7 +176,10 @@ def _log_reading():
 
     cutoff = now - timedelta(hours=24)
     with _24h_lock:
-        _24h_buffer.append((now, sensors["room_temp"]))
+        # Only real readings go in the graph buffer — a blank room temp is a
+        # gap in the line, not a data point.
+        if sensors["room_temp"] is not None:
+            _24h_buffer.append((now, sensors["room_temp"]))
         while _24h_buffer and _24h_buffer[0][0] < cutoff:
             _24h_buffer.pop(0)
 
@@ -1008,6 +1018,29 @@ def _first_run_setup():
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────
+
+_ERROR_ALREADY_EXISTS = 183
+_instance_mutex = None   # module-level: keep the handle alive for the process lifetime
+
+
+def _ensure_single_instance():
+    """Exit if AmbientCore is already running.
+
+    The startup entry and the desktop shortcut can both fire, and every extra
+    copy writes to the same CSV.
+    """
+    global _instance_mutex
+    try:
+        _instance_mutex = ctypes.windll.kernel32.CreateMutexW(
+            None, False, "Local\\AmbientCore_SingleInstance"
+        )
+        if ctypes.windll.kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
+            sys.exit(0)
+    except Exception:
+        pass   # never let the guard stop the app from starting
+
+
+_ensure_single_instance()
 
 # Tell Windows this is a standalone app so it uses our icon in the taskbar
 # instead of grouping the window under python.exe

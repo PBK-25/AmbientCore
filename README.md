@@ -285,12 +285,10 @@ AmbientCore/
 ├── build_exe.py        # Builds a standalone AmbientCore.exe via PyInstaller
 ├── icon.ico            # App icon (7 sizes: 16–256 px)
 ├── scanner.py          # BLE device discovery utility
-├── xiaomi_monitor.py   # Minimal terminal-only data reader
-├── widget_Single.py    # Minimal BLE-only widget (no PC stats)
 └── README.md
 ```
 
-> `config.json` and `dist/` are excluded from the repo via `.gitignore` — they are generated locally.
+> `config.json`, `dist/`, and the CSV logs are excluded from the repo via `.gitignore` — they are generated locally and contain personal data.
 
 ---
 
@@ -312,7 +310,9 @@ AmbientCore_2026-05-20.csv
 
 Columns: `timestamp, room_temp, room_hum, room_batt_mv, cpu_usage, cpu_temp, gpu_temp, gpu_usage, ram_usage, disk_usage`
 
-Files are stored in the same folder as the app (or exe). Click **Open Log Folder** in the graph window to open that location directly in Explorer.
+Files are stored in `%LOCALAPPDATA%\AmbientCore\logs\`, outside the app folder, so rebuilding the exe cannot delete recorded history. Click **Open Log Folder** in the graph window to open that location directly in Explorer.
+
+Readings are logged even when the BLE sensor is offline — the room columns are left blank and PC stats keep recording.
 
 ---
 
