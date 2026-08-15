@@ -1,6 +1,5 @@
 import asyncio
 import ctypes
-import csv
 import threading
 import tkinter as tk
 from tkinter import messagebox
@@ -12,9 +11,12 @@ import json
 import os
 import sys
 import time
+import socket
 import winsound
 from PIL import Image, ImageDraw, ImageFont
 from bleak import BleakClient
+
+import storage
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 TARGET_ADDRESS = "A4:C1:38:87:3F:10"
@@ -30,13 +32,19 @@ else:
 CONFIG_FILE = os.path.join(_DIR,    "config.json")
 ICON_PATH   = os.path.join(_BUNDLE, "icon.ico")
 
-# Logs live outside the app folder so rebuilding the exe (which wipes dist\)
+# Data lives outside the app folder so rebuilding the exe (which wipes dist\)
 # can never destroy recorded history.
-LOG_DIR = os.path.join(
+DATA_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local"),
-    "AmbientCore", "logs",
+    "AmbientCore",
 )
+LOG_DIR = os.path.join(DATA_DIR, "logs")        # imported CSV history
+DB_PATH = os.path.join(DATA_DIR, "ambientcore.db")
 os.makedirs(LOG_DIR, exist_ok=True)
+
+# Identifies this machine's rows. Matches the Tailscale name so the dashboard
+# buckets line up with the tailnet.
+MACHINE_NAME = socket.gethostname().lower()
 
 DEFAULT_CFG = {
     "room_warn":      40.0,
@@ -130,47 +138,29 @@ sensors = {
 _alarm_active = False
 tray_obj      = None
 
-# ── CSV logging ────────────────────────────────────────────────────────────────
-_LOG_FIELDS = [
-    "timestamp", "room_temp", "room_hum", "room_batt_mv",
-    "cpu_usage", "cpu_temp", "gpu_temp", "gpu_usage",
-    "ram_usage", "disk_usage",
-]
+# ── Logging ────────────────────────────────────────────────────────────────────
 _24h_buffer = []   # list of (datetime, float) for room_temp
 _24h_lock   = threading.Lock()
-
-
-def _fmt(v):
-    if v is None:
-        return ""
-    return f"{v:.2f}" if isinstance(v, float) else str(v)
 
 
 def _log_reading():
     # Log even when the BLE sensor is offline (dead battery, out of range).
     # Room columns are left blank; PC stats keep recording regardless.
-    now      = datetime.now()
-    log_path = os.path.join(LOG_DIR, f"AmbientCore_{now.strftime('%Y-%m-%d')}.csv")
-    new_file = not os.path.exists(log_path)
+    now = datetime.now()
 
-    row = {
-        "timestamp":    now.strftime("%Y-%m-%d %H:%M:%S"),
-        "room_temp":    _fmt(sensors["room_temp"]),
-        "room_hum":     _fmt(sensors["room_hum"]),
-        "room_batt_mv": _fmt(sensors["room_batt"]),
-        "cpu_usage":    _fmt(sensors["cpu_usage"]),
-        "cpu_temp":     _fmt(sensors["cpu_temp"]),
-        "gpu_temp":     _fmt(sensors["gpu_temp"]),
-        "gpu_usage":    _fmt(sensors["gpu_usage"]),
-        "ram_usage":    _fmt(sensors["ram_usage"]),
-        "disk_usage":   _fmt(sensors["disk_usage"]),
+    values = {
+        "room_temp":    sensors["room_temp"],
+        "room_hum":     sensors["room_hum"],
+        "room_batt_mv": sensors["room_batt"],
+        "cpu_usage":    sensors["cpu_usage"],
+        "cpu_temp":     sensors["cpu_temp"],
+        "gpu_temp":     sensors["gpu_temp"],
+        "gpu_usage":    sensors["gpu_usage"],
+        "ram_usage":    sensors["ram_usage"],
+        "disk_usage":   sensors["disk_usage"],
     }
     try:
-        with open(log_path, "a", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=_LOG_FIELDS)
-            if new_file:
-                w.writeheader()
-            w.writerow(row)
+        storage.record(DB_PATH, MACHINE_NAME, now.timestamp(), values)
     except Exception:
         pass
 
@@ -184,29 +174,12 @@ def _log_reading():
             _24h_buffer.pop(0)
 
 
-def _load_csv_history():
-    """Read yesterday + today CSV files; return sorted list of (datetime, float) tuples."""
-    now    = datetime.now()
-    cutoff = now - timedelta(hours=24)
-    results = []
-    for delta in (1, 0):
-        day  = now - timedelta(days=delta)
-        path = os.path.join(LOG_DIR, f"AmbientCore_{day.strftime('%Y-%m-%d')}.csv")
-        if not os.path.exists(path):
-            continue
-        try:
-            with open(path, newline="") as f:
-                for row in csv.DictReader(f):
-                    try:
-                        ts = datetime.strptime(row["timestamp"], "%Y-%m-%d %H:%M:%S")
-                        t  = float(row["room_temp"])
-                        if ts >= cutoff:
-                            results.append((ts, t))
-                    except (ValueError, KeyError):
-                        pass
-        except Exception:
-            pass
-    return sorted(results)
+def _load_room_history():
+    """Last 24h of room temperature for this machine, as (datetime, float)."""
+    try:
+        return storage.history(DB_PATH, "room_temp", hours=24, machine=MACHINE_NAME)
+    except Exception:
+        return []
 
 
 # ── BLE thread ─────────────────────────────────────────────────────────────────
@@ -566,7 +539,7 @@ class GraphWindow:
             font=("Segoe UI", 9), bg=PANEL, fg=WHITE,
             relief="flat", activebackground=BORDER, activeforeground=WHITE,
             padx=8, pady=3, cursor="hand2",
-            command=lambda: subprocess.Popen(["explorer", LOG_DIR]),
+            command=lambda: subprocess.Popen(["explorer", DATA_DIR]),
         ).pack(side="left")
         self.refresh_lbl = tk.Label(bar, text="", font=("Segoe UI", 8), fg=DIM, bg=BG)
         self.refresh_lbl.pack(side="right")
@@ -586,8 +559,8 @@ class GraphWindow:
         ax.clear()
         ax.set_facecolor(ax_bg)
 
-        # Merge CSV history with in-memory buffer; deduplicate by minute
-        csv_data = _load_csv_history()
+        # Merge stored history with in-memory buffer; deduplicate by minute
+        csv_data = _load_room_history()
         with _24h_lock:
             buf = list(_24h_buffer)
 
@@ -1041,6 +1014,26 @@ def _ensure_single_instance():
 
 
 _ensure_single_instance()
+
+
+def _init_storage():
+    """Prepare the database, fold in any old CSV history, trim what's stale."""
+    try:
+        storage.init(DB_PATH)
+        # One-time import of the daily CSVs this app used to write. Marked in
+        # meta so it only runs once, though the upserts make it safe anyway.
+        if not storage.get_meta(DB_PATH, "csv_imported"):
+            files, rows = storage.import_csv_dir(DB_PATH, LOG_DIR, MACHINE_NAME)
+            storage.set_meta(DB_PATH, "csv_imported", f"{files} files, {rows} rows")
+        # Compaction frees pages but doesn't shrink the file, so reclaim the
+        # space only on the runs that actually collapsed something.
+        if storage.compact(DB_PATH):
+            storage.vacuum(DB_PATH)
+    except Exception:
+        pass   # a storage problem must never stop the widget from starting
+
+
+_init_storage()
 
 # Tell Windows this is a standalone app so it uses our icon in the taskbar
 # instead of grouping the window under python.exe

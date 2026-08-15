@@ -300,19 +300,25 @@ python install.py --uninstall
 
 ---
 
-## CSV Data Logging
+## Data Logging
 
-AmbientCore writes all sensor readings to a daily CSV file every 30 seconds:
+AmbientCore records every sensor reading to a SQLite database every 30 seconds:
 
 ```
-AmbientCore_2026-05-20.csv
+%LOCALAPPDATA%\AmbientCore\ambientcore.db
 ```
 
-Columns: `timestamp, room_temp, room_hum, room_batt_mv, cpu_usage, cpu_temp, gpu_temp, gpu_usage, ram_usage, disk_usage`
+Metrics: `room_temp, room_hum, room_batt_mv, cpu_usage, cpu_temp, gpu_temp, gpu_usage, ram_usage, disk_usage`
 
-Files are stored in `%LOCALAPPDATA%\AmbientCore\logs\`, outside the app folder, so rebuilding the exe cannot delete recorded history. Click **Open Log Folder** in the graph window to open that location directly in Explorer.
+The data lives outside the app folder, so rebuilding the exe cannot delete recorded history. Click **Open Log Folder** in the graph window to open that location in Explorer.
 
-Readings are logged even when the BLE sensor is offline — the room columns are left blank and PC stats keep recording.
+Rows are keyed on machine name plus timestamp, and writes are upserts. Storing the same reading twice can neither duplicate nor lose it — which is what lets other machines' history merge in safely.
+
+**Retention.** Readings are kept in full for 7 days, then averaged into 5-minute buckets. Without this the file would grow forever; with it, it settles at a few megabytes.
+
+**Migration.** Older daily CSV files in `%LOCALAPPDATA%\AmbientCore\logs\` are imported automatically on first run and left untouched. The import is safe to repeat.
+
+Readings are recorded even when the BLE sensor is offline — the room values are left blank and PC stats keep recording.
 
 ---
 
