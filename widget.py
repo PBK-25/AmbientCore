@@ -1208,8 +1208,12 @@ def _first_run_setup():
     import winreg as _wr
     import ctypes
 
-    marker = os.path.join(_DIR, ".setup_done")
-    if os.path.exists(marker):
+    # Kept outside the app folder: rebuilding the exe wipes dist\, and a
+    # marker living there would make every rebuild show this dialog again.
+    # The prompt blocks before the widget starts, so a missed one leaves the
+    # app running and recording nothing.
+    marker = os.path.join(DATA_DIR, ".setup_done")
+    if os.path.exists(marker) or os.path.exists(os.path.join(_DIR, ".setup_done")):
         return
 
     resp = ctypes.windll.user32.MessageBoxW(
