@@ -50,13 +50,13 @@ The **system tray icon** near the Windows clock shows room temperature on top an
 ## Features
 
 - **Live BLE sensor** — reads directly from your Bluetooth sensor over BLE, no vendor app needed
-- **Full PC stats** — CPU usage, GPU temperature & usage (NVIDIA), RAM usage, disk usage
-- **Deep hardware sensors** — CPU temp, disk temp, RAM temp, and fan speeds when [LibreHardwareMonitor](#librehardwaremonitor--for-deep-sensor-data) is running
+- **Full PC stats** — CPU usage, GPU temperature & usage (NVIDIA), RAM usage, disk usage, uptime
+- **Fleet dashboard** — one bucket per machine for this PC and the Linux servers, showing whether each is live and how long ago it was last heard from
 - **Custom app icon** — thermometer + humidity droplet icon at 7 sizes (16–256 px), shown in the taskbar, title bar, and desktop shortcut
 - **System tray icon** — always-on, live values drawn directly onto the icon graphic
 - **Two-tier alarm system** — configurable warning (yellow) and critical (red) thresholds per sensor
 - **Repeating voice + beep alarm** — on critical room temperature: three beep tones → spoken alert via Windows built-in speech → three beep tones → 8-second pause → repeats until temperature drops
-- **CSV data logging** — all sensor readings written to daily CSV files (`AmbientCore_YYYY-MM-DD.csv`) every 30 seconds, stored next to the app
+- **SQLite logging** — all readings recorded every 30 seconds to a single database outside the app folder, kept in full for 7 days then averaged into 5-minute buckets
 - **24-hour temperature graph** — matplotlib chart showing the last 24 hours of room temperature with warning/critical threshold lines; opens from the dashboard or tray menu; auto-refreshes every 60 seconds
 - **Light theme** — switch between dark and light colour schemes from Settings; takes effect instantly without restarting
 - **Persistent settings** — alarm thresholds and theme saved to `config.json`, survive restarts
@@ -83,7 +83,7 @@ The **system tray icon** near the Windows clock shows room temperature on top an
 
 - Windows 10 / 11 with Bluetooth 4.0+ adapter
 - NVIDIA GPU for GPU stats via `nvidia-smi` (AMD/Intel show N/A)
-- [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) — optional, unlocks CPU temp, disk temp, RAM temp, and fan speeds
+- Tailscale, if you want the fleet dashboard to collect from other machines
 
 ---
 
@@ -157,22 +157,16 @@ Double-click `AmbientCore.exe`. On first launch, a dialog asks if you want to ad
 
 ---
 
-## LibreHardwareMonitor — for Deep Sensor Data
+## Why there is no CPU temperature on Windows
 
-CPU temperature, disk temperature, RAM temperature, and fan speeds are **not exposed by Windows** through standard Python APIs (`psutil` sensor support is Linux-only). [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) bridges that gap by publishing all sensor data via WMI, which AmbientCore queries automatically when it detects LHM is running.
+CPU, RAM and disk temperatures and fan speeds are not exposed by Windows through any ordinary API. Reading them requires a kernel driver with ring-0 access, and on this hardware neither available route is suitable:
 
-**Setup (one-time):**
+- **LibreHardwareMonitor** reads them through WinRing0, which is the class of driver Microsoft's vulnerable-driver blocklist exists to stop. Using it would mean disabling Memory Integrity — a permanent reduction in kernel security, which is a poor trade for a temperature reading.
+- **AMD's Ryzen Master SDK** ships a driver signed by AMD that coexists with Memory Integrity, but the released SDK (2.14.2, November 2024) predates the Ryzen 9 9950X3D and fails with `Platform init failed`.
 
-1. Download the latest release from the [LHM releases page](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases)
-2. Extract and run `LibreHardwareMonitor.exe`
-3. Recommended: **Options → Run On Windows Startup**
-4. Restart AmbientCore
+What is shown instead needs no driver at all: CPU usage, memory, disk, uptime, and GPU temperature via `nvidia-smi`.
 
-When LHM is active, the dashboard footer shows:
-```
-✓  LibreHardwareMonitor active — full sensor data
-```
-When it is not running, the footer shows a reminder with a link.
+The Linux agents are unaffected — they read CPU temperature from `/sys/class/thermal`, which needs neither a driver nor root.
 
 ---
 

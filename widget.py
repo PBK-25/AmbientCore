@@ -125,16 +125,12 @@ sensors = {
     "room_hum":   None,
     "room_batt":  None,
     "cpu_usage":  None,
-    "cpu_temp":   None,
+    "cpu_temp":   None,   # not readable on Windows; see the note above run_stats
     "gpu_temp":   None,
     "gpu_usage":  None,
     "ram_usage":  None,
-    "ram_temp":   None,
     "disk_usage": None,
-    "disk_temp":  None,
     "uptime_s":   None,
-    "fans":       {},
-    "lhm_active": False,
 }
 
 _alarm_active = False
@@ -234,67 +230,16 @@ async def _ble_loop():
 def run_ble():
     asyncio.run(_ble_loop())
 
-# ── LibreHardwareMonitor WMI query ─────────────────────────────────────────────
-_LHM_PS = (
-    "try {"
-    "  $s = Get-WmiObject -Namespace root\\LibreHardwareMonitor -Class Sensor -EA Stop;"
-    "  $s | Select-Object Name,Value,SensorType | ConvertTo-Json -Compress"
-    "} catch { '' }"
-)
-
-def _query_lhm():
-    try:
-        r = subprocess.run(
-            ["powershell", "-NonInteractive", "-Command", _LHM_PS],
-            capture_output=True, text=True, timeout=5,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        txt = r.stdout.strip()
-        if not txt:
-            return None
-        raw = json.loads(txt)
-        return [raw] if isinstance(raw, dict) else raw
-    except Exception:
-        return None
-
-def _parse_lhm(items):
-    out = {"fans": {}}
-    cpu_core_temps = []
-
-    for item in items:
-        name  = (item.get("Name") or "").strip()
-        stype = (item.get("SensorType") or "").strip()
-        val   = item.get("Value")
-        if val is None:
-            continue
-        nl = name.lower()
-
-        if stype == "Temperature":
-            if "cpu package" in nl:
-                out["cpu_temp"] = round(float(val), 1)
-            elif "cpu" in nl and "core" in nl:
-                cpu_core_temps.append(float(val))
-            if "gpu core" in nl:
-                out["gpu_temp"] = round(float(val), 1)
-            if any(x in nl for x in ("ssd", "hdd", "nvme", "drive", "disk", "storage")):
-                out.setdefault("disk_temp", round(float(val), 1))
-            if any(x in nl for x in ("memory", "dram", "dimm")):
-                out.setdefault("ram_temp", round(float(val), 1))
-
-        elif stype == "Fan":
-            rpm = int(float(val))
-            if rpm > 0:
-                out["fans"][name] = rpm
-
-    if "cpu_temp" not in out and cpu_core_temps:
-        out["cpu_temp"] = round(max(cpu_core_temps), 1)
-
-    return out
+# CPU temperature, RAM/disk temperatures and fan speeds are not read on
+# Windows. They require ring-0 access, and the only routes available here are
+# unsuitable: LibreHardwareMonitor's driver is the class Microsoft's
+# vulnerable-driver blocklist targets and would mean disabling Memory
+# Integrity, while AMD's Ryzen Master SDK predates this CPU and fails to
+# initialise. The Linux agents read their CPU temperature from
+# /sys/class/thermal, which needs neither.
 
 # ── Stats thread ───────────────────────────────────────────────────────────────
 def run_stats():
-    lhm_countdown = 0
-
     while True:
         sensors["cpu_usage"] = psutil.cpu_percent(interval=1)
         sensors["ram_usage"] = psutil.virtual_memory().percent
@@ -325,26 +270,6 @@ def run_stats():
                 sensors["gpu_temp"] = sensors["gpu_usage"] = None
         except Exception:
             sensors["gpu_temp"] = sensors["gpu_usage"] = None
-
-        lhm_countdown -= 1
-        if lhm_countdown <= 0:
-            lhm_data = _query_lhm()
-            if lhm_data:
-                parsed = _parse_lhm(lhm_data)
-                for key in ("cpu_temp", "disk_temp", "ram_temp", "fans"):
-                    if key in parsed:
-                        sensors[key] = parsed[key]
-                if sensors["gpu_temp"] is None and "gpu_temp" in parsed:
-                    sensors["gpu_temp"] = parsed["gpu_temp"]
-                sensors["lhm_active"] = True
-                lhm_countdown = 3
-            else:
-                sensors["cpu_temp"]   = None
-                sensors["disk_temp"]  = None
-                sensors["ram_temp"]   = None
-                sensors["fans"]       = {}
-                sensors["lhm_active"] = False
-                lhm_countdown = 10
 
 # ── Remote collection thread ───────────────────────────────────────────────────
 SYNC_INTERVAL = 60
@@ -930,9 +855,12 @@ class Dashboard:
         self.e_hum  = _make_row(s, "Humidity",    GREEN)
         self.e_batt = _make_row(s, "Battery",     DIM)
 
+        # Temperature rows are only shown where the value can actually be
+        # read: GPU via nvidia-smi. CPU, RAM, disk and fans would need ring-0
+        # access this machine cannot provide, so they are not shown at all
+        # rather than sitting permanently blank.
         s = _make_section(content, "CPU", ORANGE)
         self.cpu_usage = _make_row(s, "Usage",       ORANGE)
-        self.cpu_temp  = _make_row(s, "Temperature", ORANGE)
 
         s = _make_section(content, "GPU (NVIDIA)", RED)
         self.gpu_temp  = _make_row(s, "Temperature", RED)
@@ -940,20 +868,9 @@ class Dashboard:
 
         s = _make_section(content, "MEMORY (RAM)", GREEN)
         self.ram_usage = _make_row(s, "Usage",       GREEN)
-        self.ram_temp  = _make_row(s, "Temperature", DIM)
 
         s = _make_section(content, "DISK  (C:\\)", YELLOW)
         self.disk_usage = _make_row(s, "Usage",       YELLOW)
-        self.disk_temp  = _make_row(s, "Temperature", DIM)
-
-        self.fan_body = _make_section(content, "FANS", DIM)
-        self.fan_rows = {}
-
-        self.lhm_lbl = tk.Label(
-            content, text="", font=("Segoe UI", 8), fg=DIM, bg=BG,
-            wraplength=370, justify="left",
-        )
-        self.lhm_lbl.pack(anchor="w", pady=(10, 0))
 
         bar = tk.Frame(self.root, bg=BG)
         bar.pack(fill="x", padx=12, pady=(4, 10))
@@ -1033,12 +950,6 @@ class Dashboard:
             text=f"{cu:.0f}%" if cu is not None else "---",
             fg=_alarm_color(cu, ORANGE, "cpu_usage_warn"),
         )
-        ct = s["cpu_temp"]
-        self.cpu_temp.config(
-            text=f"{ct:.1f}°C" if ct is not None else "N/A",
-            fg=ORANGE if ct is not None else DIM,
-        )
-
         gt = s["gpu_temp"]
         self.gpu_temp.config(
             text=f"{gt:.0f}°C" if gt is not None else "N/A",
@@ -1052,64 +963,8 @@ class Dashboard:
             text=f"{ru:.0f}%" if ru is not None else "---",
             fg=_alarm_color(ru, GREEN, "ram_warn"),
         )
-        ram_t = s["ram_temp"]
-        self.ram_temp.config(
-            text=f"{ram_t:.1f}°C" if ram_t is not None else "N/A",
-            fg=WHITE if ram_t is not None else DIM,
-        )
-
         du = s["disk_usage"]
         self.disk_usage.config(text=f"{du:.0f}%" if du is not None else "---")
-        disk_t = s["disk_temp"]
-        self.disk_temp.config(
-            text=f"{disk_t:.0f}°C" if disk_t is not None else "N/A",
-            fg=WHITE if disk_t is not None else DIM,
-        )
-
-        fans = s["fans"]
-        for name in list(self.fan_rows):
-            if name not in fans and name != "__none__":
-                self.fan_rows[name][0].destroy()
-                del self.fan_rows[name]
-
-        if fans:
-            if "__none__" in self.fan_rows:
-                self.fan_rows["__none__"][0].destroy()
-                del self.fan_rows["__none__"]
-            for name, rpm in fans.items():
-                if name not in self.fan_rows:
-                    f = tk.Frame(self.fan_body, bg=BG)
-                    f.pack(fill="x", pady=1)
-                    tk.Label(f, text=name[:16], font=("Segoe UI", 9),
-                             fg=DIM, bg=BG, width=16, anchor="w").pack(side="left")
-                    lbl = tk.Label(f, text=f"{rpm} RPM",
-                                   font=("Segoe UI", 9, "bold"), fg=WHITE, bg=BG)
-                    lbl.pack(side="left")
-                    self.fan_rows[name] = (f, lbl)
-                else:
-                    self.fan_rows[name][1].config(text=f"{rpm} RPM")
-        else:
-            if "__none__" not in self.fan_rows:
-                f = tk.Frame(self.fan_body, bg=BG)
-                f.pack(fill="x", pady=1)
-                lbl = tk.Label(f, text="N/A  (requires LibreHardwareMonitor)",
-                               font=("Segoe UI", 9), fg=DIM, bg=BG)
-                lbl.pack(anchor="w")
-                self.fan_rows["__none__"] = (f, lbl)
-
-        if s["lhm_active"]:
-            self.lhm_lbl.config(
-                text="✓  LibreHardwareMonitor active — full sensor data",
-                fg="#3c7a3c",
-            )
-        else:
-            self.lhm_lbl.config(
-                text=(
-                    "ℹ  CPU / RAM / Disk temps and fan speeds require LibreHardwareMonitor.\n"
-                    "    Download free from github.com/LibreHardwareMonitor — just run it."
-                ),
-                fg="#6a6a9a",
-            )
 
 
 # ── Settings window ────────────────────────────────────────────────────────────
