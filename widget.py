@@ -67,7 +67,7 @@ DEFAULT_CFG = {
     # inspected without leaking it.
     "telegram_enabled":        True,
     "telegram_chat_id":        "",
-    "daily_report_hour":       9,
+    "daily_report_hour":       8,
 
     # Battery thresholds in millivolts, taken from watching the previous cell
     # die: it held near 2850 for weeks, started falling at 2800, and was flat

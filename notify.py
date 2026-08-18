@@ -320,7 +320,7 @@ def snapshot(db_path, cfg, machines, local_machine, now=None):
 def due_today(db_path, cfg, now=None):
     """True when today's snapshot has not been sent and the hour has arrived."""
     now  = now or datetime.now()
-    hour = cfg.get("daily_report_hour", 9)
+    hour = cfg.get("daily_report_hour", 8)
     if now.hour < hour:
         return False
     return storage.get_meta(db_path, "daily_snapshot_sent") != now.strftime("%Y-%m-%d")

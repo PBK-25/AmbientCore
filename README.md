@@ -210,7 +210,7 @@ Both are kept out of `config.json` on purpose: so settings can be shared or insp
 |---|---|---|
 | `telegram_enabled` | `true` | Master switch |
 | `telegram_chat_id` | — | Where messages go |
-| `daily_report_hour` | `9` | Hour of the day for the snapshot |
+| `daily_report_hour` | `8` | Hour of the day for the snapshot |
 | `batt_warn_mv` | `2800` | Room sensor battery warning |
 | `batt_critical_mv` | `2500` | Room sensor battery critical |
 | `sensor_offline_minutes` | `15` | Silence before the sensor counts as offline |
