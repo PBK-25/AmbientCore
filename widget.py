@@ -18,6 +18,7 @@ from bleak import BleakClient
 
 import storage
 import sync
+import notify
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 TARGET_ADDRESS = "A4:C1:38:87:3F:10"
@@ -30,8 +31,7 @@ else:
     _DIR    = os.path.dirname(os.path.abspath(__file__))
     _BUNDLE = _DIR
 
-CONFIG_FILE = os.path.join(_DIR,    "config.json")
-ICON_PATH   = os.path.join(_BUNDLE, "icon.ico")
+ICON_PATH = os.path.join(_BUNDLE, "icon.ico")
 
 # Data lives outside the app folder so rebuilding the exe (which wipes dist\)
 # can never destroy recorded history.
@@ -41,6 +41,12 @@ DATA_DIR = os.path.join(
 )
 LOG_DIR = os.path.join(DATA_DIR, "logs")        # imported CSV history
 DB_PATH = os.path.join(DATA_DIR, "ambientcore.db")
+
+# Settings live here too. They used to sit next to the exe, which meant every
+# rebuild of dist\ silently reset them back to the defaults.
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+LEGACY_CONFIG = os.path.join(_DIR, "config.json")
+
 os.makedirs(LOG_DIR, exist_ok=True)
 
 # Identifies this machine's rows. Matches the Tailscale name so the dashboard
@@ -55,6 +61,23 @@ DEFAULT_CFG = {
     "ram_warn":       85.0,
     "sound_alarm":    True,
     "theme":          "dark",
+
+    # Telegram. The bot token is deliberately not here — it lives in
+    # telegram.env beside the database so this file can be shared or
+    # inspected without leaking it.
+    "telegram_enabled":        True,
+    "telegram_chat_id":        "",
+    "daily_report_hour":       9,
+
+    # Battery thresholds in millivolts, taken from watching the previous cell
+    # die: it held near 2850 for weeks, started falling at 2800, and was flat
+    # eleven days later. 2500 left about four days.
+    "batt_warn_mv":            2800,
+    "batt_critical_mv":        2500,
+
+    # How quiet something must go before it counts as offline.
+    "sensor_offline_minutes":  15,
+    "machine_offline_minutes": 30,
 }
 
 # ── Theme ──────────────────────────────────────────────────────────────────────
@@ -101,15 +124,18 @@ def _load_theme():
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 def load_cfg():
-    if os.path.exists(CONFIG_FILE):
+    """Load settings, adopting a config left beside the app by an older build."""
+    for path in (CONFIG_FILE, LEGACY_CONFIG):
+        if not os.path.exists(path):
+            continue
         try:
-            with open(CONFIG_FILE) as f:
+            with open(path) as f:
                 stored = json.load(f)
             out = DEFAULT_CFG.copy()
             out.update(stored)
             return out
         except Exception:
-            pass
+            continue
     return DEFAULT_CFG.copy()
 
 def save_cfg():
@@ -300,6 +326,40 @@ def run_sync():
         except Exception:
             _note_error("sync")
         time.sleep(SYNC_INTERVAL)
+
+
+# ── Telegram thread ────────────────────────────────────────────────────────────
+NOTIFY_INTERVAL = 60
+
+# Give the app a moment to take its first readings. Checking immediately would
+# report the sensor and every machine as offline purely because nothing has
+# been recorded yet this run.
+NOTIFY_WARMUP = 180
+
+
+def run_notify():
+    """Send warnings as conditions change, and the daily snapshot once a day.
+
+    Alert state lives in the database, so a restart does not resend a warning
+    that has already gone out, and a condition that cleared while the app was
+    closed still produces its "resolved" message.
+    """
+    time.sleep(NOTIFY_WARMUP)
+    while True:
+        try:
+            if cfg.get("telegram_enabled") and notify.configured(DATA_DIR, cfg):
+                machines = _fleet_machines()
+
+                results = notify.evaluate(DB_PATH, cfg, machines, MACHINE_NAME)
+                notify.fire(DB_PATH, DATA_DIR, cfg, results)
+
+                if notify.due_today(DB_PATH, cfg):
+                    text = notify.snapshot(DB_PATH, cfg, machines, MACHINE_NAME)
+                    if notify.send(DATA_DIR, cfg, text):
+                        notify.mark_sent(DB_PATH)
+        except Exception:
+            _note_error("notify")
+        time.sleep(NOTIFY_INTERVAL)
 
 
 # ── Alarm ──────────────────────────────────────────────────────────────────────
@@ -1276,5 +1336,6 @@ threading.Thread(target=run_ble,   daemon=True).start()
 threading.Thread(target=run_stats, daemon=True).start()
 threading.Thread(target=run_tray,  daemon=True).start()
 threading.Thread(target=run_sync,  daemon=True).start()
+threading.Thread(target=run_notify, daemon=True).start()
 
 root.mainloop()

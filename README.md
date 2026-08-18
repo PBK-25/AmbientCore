@@ -193,6 +193,41 @@ Voice uses Windows' built-in speech synthesis — no extra packages or internet 
 
 ---
 
+## Telegram Alerts
+
+AmbientCore can send a daily snapshot of every machine and warn you the moment something needs attention.
+
+**Setup.** Put your bot token in `%LOCALAPPDATA%\AmbientCore\telegram.env`:
+
+```
+TELEGRAM_BOT_TOKEN=<your token>
+```
+
+It is kept out of `config.json` on purpose, so settings can be shared or inspected without leaking the token. Then set your chat id in `%LOCALAPPDATA%\AmbientCore\config.json`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `telegram_enabled` | `true` | Master switch |
+| `telegram_chat_id` | — | Where messages go |
+| `daily_report_hour` | `9` | Hour of the day for the snapshot |
+| `batt_warn_mv` | `2800` | Room sensor battery warning |
+| `batt_critical_mv` | `2500` | Room sensor battery critical |
+| `sensor_offline_minutes` | `15` | Silence before the sensor counts as offline |
+| `machine_offline_minutes` | `30` | Silence before a machine counts as offline |
+
+**What it sends.** A daily snapshot of all machines, plus a warning when any of these begin, and a matching message when each one clears:
+
+- Room sensor battery low, then critical
+- Room sensor stopped reporting — which is what a flat battery looks like
+- Room temperature at or above the critical threshold
+- Any machine going quiet
+
+**Why those battery numbers.** They are taken from watching the first cell die rather than from a datasheet. It held near 2850 mV for three weeks, began falling at 2800 mV, and was flat eleven days later; 2500 mV left about four days. So the warning gives a week or two of notice and the critical level means replace it now.
+
+Alerts are edge-triggered and their state is kept in the database, so a condition notifies once when it starts rather than every minute, and restarting the app does not resend a warning already delivered. The battery check uses the median over the last half hour, because the cell sags while the sensor transmits and a single sample swings by hundreds of millivolts.
+
+---
+
 ## Adding a Different BLE Sensor
 
 AmbientCore works with any BLE sensor that sends data via notifications. Here is how to adapt it.

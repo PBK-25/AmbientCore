@@ -110,12 +110,10 @@ def build():
     print(f"  EXE location:  {EXE_PATH}")
     print()
 
-    # Copy config.json if it exists so settings carry over
-    cfg_src = os.path.join(SCRIPT_DIR, "config.json")
-    cfg_dst = os.path.join(DIST_DIR, "config.json")
-    if os.path.exists(cfg_src) and not os.path.exists(cfg_dst):
-        shutil.copy(cfg_src, cfg_dst)
-        print("  Copied config.json to dist folder.")
+    # Settings are no longer copied into dist\. They live in
+    # %LOCALAPPDATA%\AmbientCore\config.json, because anything kept here is
+    # destroyed by the next build — which is how the old copy kept resetting
+    # itself back to the defaults.
 
     print()
     ans = input("  Launch AmbientCore.exe now? [Y/n]: ").strip().lower()

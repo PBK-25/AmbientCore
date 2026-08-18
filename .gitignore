@@ -12,6 +12,9 @@ dist/
 config.json
 .setup_done
 
+# Secrets — the bot token must never be committed
+telegram.env
+
 # Sensor logs — personal data, never commit
 *.csv
 AmbientCore_*.csv
