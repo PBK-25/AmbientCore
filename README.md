@@ -197,13 +197,14 @@ Voice uses Windows' built-in speech synthesis — no extra packages or internet 
 
 AmbientCore can send a daily snapshot of every machine and warn you the moment something needs attention.
 
-**Setup.** Put your bot token in `%LOCALAPPDATA%\AmbientCore\telegram.env`:
+**Setup.** Create `%LOCALAPPDATA%\AmbientCore\telegram.env` with both credentials:
 
 ```
 TELEGRAM_BOT_TOKEN=<your token>
+TELEGRAM_CHAT_ID=<your chat id>
 ```
 
-It is kept out of `config.json` on purpose, so settings can be shared or inspected without leaking the token. Then set your chat id in `%LOCALAPPDATA%\AmbientCore\config.json`:
+Both are kept out of `config.json` on purpose: so settings can be shared or inspected without leaking the token, and so setup is a single file to create rather than a file plus a config edit that can be left half-done. The remaining settings live in `%LOCALAPPDATA%\AmbientCore\config.json`, which the app writes on first run:
 
 | Setting | Default | Meaning |
 |---|---|---|

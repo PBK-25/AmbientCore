@@ -22,14 +22,27 @@ from datetime import datetime
 
 import storage
 
-API_BASE  = "https://api.telegram.org"
-TIMEOUT   = 15
-TOKEN_KEY = "TELEGRAM_BOT_TOKEN"
+API_BASE    = "https://api.telegram.org"
+TIMEOUT     = 15
+TOKEN_KEY   = "TELEGRAM_BOT_TOKEN"
+CHAT_ID_KEY = "TELEGRAM_CHAT_ID"
 
 
 # ── Credentials ────────────────────────────────────────────────────────────────
 def token_path(data_dir):
     return os.path.join(data_dir, "telegram.env")
+
+
+def _read_env(data_dir, wanted):
+    try:
+        with open(token_path(data_dir)) as f:
+            for line in f:
+                key, sep, value = line.strip().partition("=")
+                if sep and key.strip() == wanted:
+                    return value.strip() or None
+    except Exception:
+        pass
+    return os.environ.get(wanted) or None
 
 
 def load_token(data_dir):
@@ -38,19 +51,21 @@ def load_token(data_dir):
     Kept out of config.json deliberately, so neither a commit nor a config
     dump can leak it.
     """
-    try:
-        with open(token_path(data_dir)) as f:
-            for line in f:
-                key, sep, value = line.strip().partition("=")
-                if sep and key.strip() == TOKEN_KEY:
-                    return value.strip() or None
-    except Exception:
-        pass
-    return os.environ.get(TOKEN_KEY) or None
+    return _read_env(data_dir, TOKEN_KEY)
+
+
+def load_chat_id(data_dir, cfg=None):
+    """Destination chat, from telegram.env first, then config.
+
+    Keeping both halves of the credentials in one file means setting Telegram
+    up is a single file to create, rather than a file plus a config edit that
+    can be half-done.
+    """
+    return _read_env(data_dir, CHAT_ID_KEY) or (cfg or {}).get("telegram_chat_id") or None
 
 
 def configured(data_dir, cfg):
-    return bool(load_token(data_dir)) and bool(cfg.get("telegram_chat_id"))
+    return bool(load_token(data_dir)) and bool(load_chat_id(data_dir, cfg))
 
 
 # ── Sending ────────────────────────────────────────────────────────────────────
@@ -61,7 +76,7 @@ def send(data_dir, cfg, text):
     never be able to cost us a warning.
     """
     token   = load_token(data_dir)
-    chat_id = cfg.get("telegram_chat_id")
+    chat_id = load_chat_id(data_dir, cfg)
     if not token or not chat_id:
         return False
 

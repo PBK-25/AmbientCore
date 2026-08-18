@@ -143,6 +143,15 @@ def save_cfg():
         json.dump(cfg, f, indent=2)
 
 cfg = load_cfg()
+
+# Write the file out if it is not there yet, so the settings are always
+# present to edit rather than existing only as defaults in the code.
+if not os.path.exists(CONFIG_FILE):
+    try:
+        save_cfg()
+    except Exception:
+        pass
+
 _load_theme()
 
 # ── Shared sensor state ────────────────────────────────────────────────────────
@@ -353,11 +362,15 @@ def run_notify():
             if not cfg.get("telegram_enabled"):
                 state = "disabled"
             elif not notify.configured(DATA_DIR, cfg):
+                try:
+                    listing = ",".join(sorted(os.listdir(DATA_DIR)))
+                except Exception as exc:
+                    listing = "listdir failed: " + repr(exc)
                 state = ("unconfigured: token="
                          + ("yes" if notify.load_token(DATA_DIR) else "no")
                          + " chat_id=" + repr(cfg.get("telegram_chat_id"))
-                         + " cfg=" + CONFIG_FILE
-                         + " exists=" + str(os.path.exists(CONFIG_FILE)))
+                         + " dir=" + DATA_DIR
+                         + " sees=[" + listing + "]")
             else:
                 machines = _fleet_machines()
 
