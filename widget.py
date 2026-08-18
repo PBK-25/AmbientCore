@@ -347,16 +347,39 @@ def run_notify():
     time.sleep(NOTIFY_WARMUP)
     while True:
         try:
-            if cfg.get("telegram_enabled") and notify.configured(DATA_DIR, cfg):
+            # Record each pass, including why it did nothing. A notifier that
+            # is quietly disabled looks exactly like one with nothing to say,
+            # and that is not a distinction to leave invisible.
+            if not cfg.get("telegram_enabled"):
+                state = "disabled"
+            elif not notify.configured(DATA_DIR, cfg):
+                state = ("unconfigured: token="
+                         + ("yes" if notify.load_token(DATA_DIR) else "no")
+                         + " chat_id=" + repr(cfg.get("telegram_chat_id"))
+                         + " cfg=" + CONFIG_FILE
+                         + " exists=" + str(os.path.exists(CONFIG_FILE)))
+            else:
                 machines = _fleet_machines()
 
                 results = notify.evaluate(DB_PATH, cfg, machines, MACHINE_NAME)
-                notify.fire(DB_PATH, DATA_DIR, cfg, results)
+                sent    = notify.fire(
+                    DB_PATH, DATA_DIR, cfg, results,
+                    on_error=lambda key, why: storage.set_meta(
+                        DB_PATH, "notify_last_error",
+                        f"{datetime.now():%Y-%m-%d %H:%M:%S} {key}: {why}"),
+                )
 
                 if notify.due_today(DB_PATH, cfg):
                     text = notify.snapshot(DB_PATH, cfg, machines, MACHINE_NAME)
                     if notify.send(DATA_DIR, cfg, text):
                         notify.mark_sent(DB_PATH)
+                        sent.append("daily snapshot")
+
+                active = sum(1 for a, _ in results.values() if a)
+                state  = f"ok ({active} active, {len(sent)} sent)"
+
+            storage.set_meta(DB_PATH, "notify_last_run",
+                             f"{datetime.now():%Y-%m-%d %H:%M:%S} {state}")
         except Exception:
             _note_error("notify")
         time.sleep(NOTIFY_INTERVAL)

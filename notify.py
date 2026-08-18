@@ -209,11 +209,14 @@ def _state_key(key):
     return "alert:" + key
 
 
-def fire(db_path, data_dir, cfg, results, send_fn=None):
+def fire(db_path, data_dir, cfg, results, send_fn=None, on_error=None):
     """Send messages for conditions that just started or just cleared.
 
-    Returns the list of messages sent. State lives in the database, so
-    restarting the app does not resend a warning already delivered.
+    Returns the list of messages sent. State lives in the database and only
+    advances once a message is away, so a failed send is retried next round
+    rather than lost. Failures go to `on_error` rather than being swallowed:
+    a notifier that has quietly stopped delivering is the one fault that
+    would otherwise never announce itself.
     """
     sender = send_fn or (lambda text: send(data_dir, cfg, text))
     sent   = []
@@ -227,8 +230,11 @@ def fire(db_path, data_dir, cfg, results, send_fn=None):
             if sender(text):
                 sent.append(text)
                 storage.set_meta(db_path, _state_key(key), "1" if active else "0")
-        except Exception:
-            pass          # try again next round rather than losing the state
+            elif on_error:
+                on_error(key, "send returned false")
+        except Exception as exc:
+            if on_error:
+                on_error(key, repr(exc))
     return sent
 
 
