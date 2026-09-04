@@ -11,7 +11,7 @@ Built with Python · Bluetooth Low Energy · No cloud · No subscription · No d
 AmbientCore sits quietly in your Windows system tray and gives you two things at a glance:
 
 - **Your environment** — live temperature and humidity from a Bluetooth sensor (tested with Xiaomi LYWSD03MMC, adaptable to any BLE sensor)
-- **Your hardware** — CPU, GPU, RAM, disk, and fan data pulled directly from your PC
+- **Your hardware** — CPU, GPU, RAM, disk and uptime from this PC, and the same from any Linux machines you point it at
 
 Click the tray icon to open the full dark-mode dashboard. Close the dashboard and it keeps running in the background. AmbientCore can start automatically with Windows and requires no terminal once installed.
 
@@ -28,9 +28,7 @@ Click the tray icon to open the full dark-mode dashboard. Close the dashboard an
 │   Humidity      48%                 │
 │   Battery       3107 mV (~100%)     │
 ├─────────────────────────────────────┤
-│ CPU                                 │
-│   Usage         14%                 │
-│   Temperature   52.0°C              │
+│ CPU             Usage  14%          │
 ├─────────────────────────────────────┤
 │ GPU (NVIDIA)                        │
 │   Temperature   61°C                │
@@ -38,9 +36,25 @@ Click the tray icon to open the full dark-mode dashboard. Close the dashboard an
 ├─────────────────────────────────────┤
 │ MEMORY (RAM)    Usage  42%          │
 │ DISK (C:\)      Usage  68%          │
-│ FANS            CPU Fan  1240 RPM   │
-│                 Case Fan  890 RPM   │
-└──────────────── ⚙ Settings ─────────┘
+└───── Fleet ── Graph ── ⚙ Settings ──┘
+```
+
+CPU, RAM and disk temperatures and fan speeds are not shown on Windows — see [why](#why-there-is-no-cpu-temperature-on-windows). The Linux servers do report CPU temperature.
+
+The **Fleet** window shows one bucket per machine:
+
+```
+┌──────────────────┬──────────────────┬──────────────────┐
+│ workstation      │ local-srv-air    │ local-srv-desk   │
+│ live · 17:10:21  │ live · 17:10:21  │ offline · 2d     │
+│ CPU      2.7%    │ CPU      1.8%    │ CPU      0.5%    │
+│ CPU temp  ---    │ CPU temp 51.0°C  │ CPU temp 30.0°C  │
+│ Memory  35.2%    │ Memory  48.2%    │ Memory   5.8%    │
+│ Disk    29.1%    │ Disk    21.1%    │ Disk     1.8%    │
+│ Uptime  3d 3h    │ Uptime  1d 5h    │ Uptime  6d 9h    │
+│ Room    26.5°C   │ Room      ---    │ Room      ---    │
+│ GPU temp 34.0°C  │ GPU temp  ---    │ GPU temp  ---    │
+└──────────────────┴──────────────────┴──────────────────┘
 ```
 
 The **system tray icon** near the Windows clock shows room temperature on top and humidity below — drawn live onto the icon itself, no need to open the dashboard for a quick check.
@@ -57,12 +71,16 @@ The **system tray icon** near the Windows clock shows room temperature on top an
 - **Two-tier alarm system** — configurable warning (yellow) and critical (red) thresholds per sensor
 - **Repeating voice + beep alarm** — on critical room temperature: three beep tones → spoken alert via Windows built-in speech → three beep tones → 8-second pause → repeats until temperature drops
 - **SQLite logging** — all readings recorded every 30 seconds to a single database outside the app folder, kept in full for 7 days then averaged into 5-minute buckets
-- **24-hour temperature graph** — matplotlib chart showing the last 24 hours of room temperature with warning/critical threshold lines; opens from the dashboard or tray menu; auto-refreshes every 60 seconds
+- **Cross-machine collection** — Linux servers run an agent that records locally and keeps its own history; this PC collects over Tailscale SSH and backfills anything missed while it was off
+- **24-hour graph** — one line per machine for the chosen metric: CPU temperature, CPU usage, memory, disk, room temperature or GPU temperature
+- **Telegram alerts** — a daily snapshot of every machine, plus warnings for sensor battery, sensor dropout, critical room temperature, and machines going quiet
 - **Light theme** — switch between dark and light colour schemes from Settings; takes effect instantly without restarting
-- **Persistent settings** — alarm thresholds and theme saved to `config.json`, survive restarts
+- **Persistent settings** — thresholds and theme saved to `%LOCALAPPDATA%\AmbientCore\config.json`, outside the folder rebuilds delete
 - **Auto-reconnect** — recovers automatically if Bluetooth drops, retries every 10 seconds
+- **Fails loudly** — write failures, notifier faults and unhandled UI errors go to `error.log`; `status.py` reports what is actually happening
 - **Windows startup** — optional auto-start with Windows via registry (no admin rights needed)
 - **Standalone EXE** — can be compiled to a self-contained executable with no Python requirement
+- **Single instance** — a named mutex stops the startup entry and desktop shortcut both launching a copy
 
 ---
 
@@ -110,7 +128,7 @@ pip install bleak pystray pillow psutil matplotlib
 | `psutil` | CPU, RAM, disk stats |
 | `matplotlib` | 24-hour temperature graph |
 
-Everything else (`tkinter`, `winsound`, `subprocess`, `asyncio`, `csv`) is Python standard library.
+Everything else (`tkinter`, `winsound`, `subprocess`, `asyncio`, `sqlite3`, `urllib`) is Python standard library. The Linux agent needs no packages at all.
 
 **3. Find your sensor's MAC address**
 ```powershell
@@ -120,7 +138,7 @@ Look for your device in the list and note its **Address** (e.g. `A4:C1:38:87:3F:
 
 **4. Set your sensor address**
 
-Open `widget.py` and update line 17:
+Open `widget.py` and update the constant near the top:
 ```python
 TARGET_ADDRESS = "A4:C1:38:87:3F:10"   # ← your sensor's address
 ```
@@ -190,6 +208,36 @@ Beep Beep Beep  →  "Room temperature critical. Please shut down power now."  �
 Voice uses Windows' built-in speech synthesis — no extra packages or internet required.
 
 > **Why 40 / 50 °C?** These defaults are designed for monitoring ambient air inside a confined cable management space. 40 °C signals poor airflow; 50 °C means power bricks and capacitors are under thermal stress and the setup should be investigated immediately.
+
+---
+
+## Fleet — Collecting From Other Machines
+
+Each Linux machine runs `agent.py` as a user service and records to **its own**
+database. That machine is the authority on its own history, and it keeps
+recording whether or not this PC is on.
+
+This PC collects over Tailscale SSH every 60 seconds, asking each machine for
+everything since the last successful round. Nothing is exposed to the network
+by the server, and no inbound firewall rule is needed here.
+
+Two properties make it safe to run at any time:
+
+- **Idempotent.** Rows upsert on `(machine, timestamp)`, so collecting the same window twice can neither duplicate nor blank a reading.
+- **Resumable.** The watermark only advances after rows are stored, so an interrupted round is retried rather than skipped.
+
+Together those mean a machine that was unreachable for days backfills in full
+on the next successful round. That has been exercised in practice: after this
+PC was off for two days, one round recovered 4,559 rows, and a server being
+powered down did not block collection from the other.
+
+In the Fleet window a machine reads **live** for two minutes after its newest
+reading, then shows how long ago it was last heard from. Past fifteen minutes
+its values are dimmed, so figures from a machine that has gone quiet are never
+mistaken for current ones.
+
+Machines are listed in `REMOTES` at the top of `sync.py`, by Tailscale IP.
+Setup for a new server is in [`agent_install.md`](agent_install.md).
 
 ---
 
@@ -311,14 +359,34 @@ s = _make_section(content, "SERVER ROOM", BLUE)   # rename from "ELECTRICAL CONN
 ```
 AmbientCore/
 ├── widget.py           # Main app — run this
+├── storage.py          # SQLite schema, retention, import; shared with the agent
+├── sync.py             # Collects readings from the other machines over SSH
+├── notify.py           # Telegram snapshot and alerts
+├── agent.py            # Linux agent — records locally, no dependencies
+├── status.py           # Prints what is actually happening
 ├── install.py          # One-time setup: icon + startup + desktop shortcut
 ├── build_exe.py        # Builds a standalone AmbientCore.exe via PyInstaller
-├── icon.ico            # App icon (7 sizes: 16–256 px)
 ├── scanner.py          # BLE device discovery utility
+├── icon.ico            # App icon (7 sizes: 16–256 px)
+├── agent_install.md    # Setting the agent up on a Linux server
 └── README.md
 ```
 
-> `config.json`, `dist/`, and the CSV logs are excluded from the repo via `.gitignore` — they are generated locally and contain personal data.
+Everything the app generates lives in `%LOCALAPPDATA%\AmbientCore\`, deliberately outside the repo and outside `dist\`:
+
+```
+%LOCALAPPDATA%\AmbientCore\
+├── ambientcore.db      # All readings, all machines
+├── config.json         # Settings, written on first run
+├── telegram.env        # Bot token and chat id — never committed
+├── error.log           # Failures that would otherwise be silent
+├── .setup_done         # First-run marker
+└── logs\               # Imported CSV history from before SQLite
+```
+
+> `config.json`, `telegram.env`, `dist/` and CSV logs are excluded via `.gitignore` — they are generated locally, and two of them contain personal data.
+>
+> **Why outside `dist\`?** `build_exe.py` deletes that folder on every build. Anything kept there — logs, settings, the first-run marker — silently disappears on the next rebuild. All three were caught doing exactly that.
 
 ---
 
@@ -338,7 +406,9 @@ AmbientCore records every sensor reading to a SQLite database every 30 seconds:
 %LOCALAPPDATA%\AmbientCore\ambientcore.db
 ```
 
-Metrics: `room_temp, room_hum, room_batt_mv, cpu_usage, cpu_temp, gpu_temp, gpu_usage, ram_usage, disk_usage`
+Metrics: `room_temp, room_hum, room_batt_mv, cpu_usage, cpu_temp, gpu_temp, gpu_usage, ram_usage, disk_usage, uptime_s`
+
+The schema is generated from that list, so the table and the metrics cannot drift apart, and `init()` adds any column introduced later without a rebuild.
 
 The data lives outside the app folder, so rebuilding the exe cannot delete recorded history. Click **Open Log Folder** in the graph window to open that location in Explorer.
 
@@ -352,14 +422,15 @@ Readings are recorded even when the BLE sensor is offline — the room values ar
 
 ---
 
-## 24-Hour Temperature Graph
+## 24-Hour Graph
 
-Click **Graph** in the dashboard bottom bar (or **24h Graph** in the tray menu) to open a matplotlib chart of the last 24 hours of room temperature. The chart:
+Click **Graph** in the dashboard bottom bar (or **24h Graph** in the tray menu) for the last 24 hours, with one line per machine.
 
-- Merges on-disk CSV history with the current session's in-memory buffer
-- Shows dashed warning and critical threshold lines
-- Auto-refreshes every 60 seconds
-- Adapts colours to the active dark/light theme
+Pick the metric from **Show:** at the bottom — CPU temperature, CPU usage, memory, disk, room temperature, or GPU temperature. Machines without that sensor are absent rather than drawn flat at zero, so CPU temperature shows the servers and GPU temperature shows only this PC.
+
+- Line colours match the fleet bucket accents, so a machine looks the same in both windows
+- Dashed threshold lines appear where an alarm setting applies to the metric on screen
+- Auto-refreshes every 60 seconds and follows the active dark/light theme
 
 ---
 
@@ -371,9 +442,21 @@ Open **⚙ Settings** and choose **Dark** or **Light** under the Theme section. 
 
 ## Roadmap
 
-- [ ] Win+W Widget Board support (PWA / Microsoft Store)
+Done since the first release:
+
+- [x] SQLite storage with retention, replacing daily CSV files
+- [x] Cross-machine collection from Linux servers over Tailscale
+- [x] Fleet dashboard, one bucket per machine
+- [x] Multi-machine graph with a metric selector
+- [x] Telegram daily snapshot and alerts
+
+Still open:
+
+- [ ] `local-srv-desk` has been powered off since 2026-08-17; it backfills automatically when it returns
+- [ ] Settings window has no Telegram controls — chat id and thresholds are edited in `config.json`
 - [ ] Multi-sensor support — monitor several rooms at once
 - [ ] AMD GPU support via WMI
+- [ ] Win+W Widget Board support (PWA / Microsoft Store)
 
 ---
 

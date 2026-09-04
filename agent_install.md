@@ -8,6 +8,20 @@ root. Ubuntu's externally-managed-environment restriction never comes up.
 
 Applies to `local-srv-air` and `local-srv-desk`.
 
+## Current deployment (as of 2026-08-18)
+
+| Machine | Tailscale IP | Agent | Linger | Notes |
+|---|---|---|---|---|
+| `local-srv-air` | 100.126.46.101 | installed, active | enabled | Ubuntu 24.04, 4 cores / 4 GB |
+| `local-srv-desk` | 100.100.26.19 | installed, active | enabled | Ubuntu 24.04, 8 cores / 16 GB; powered off since 2026-08-17 |
+
+Use the IP rather than the short name if MagicDNS is not resolving on the
+machine you are working from — `sync.py` uses IPs for exactly that reason.
+
+`local-srv-desk` is off, not broken. Its agent recorded until it was shut
+down, and the workstation's watermark still points at that moment, so the
+whole gap is collected when it comes back.
+
 ---
 
 ## 1. Copy the files
